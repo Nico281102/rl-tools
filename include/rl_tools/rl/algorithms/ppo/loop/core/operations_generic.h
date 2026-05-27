@@ -12,6 +12,10 @@
 #include "../../../../../rl/components/on_policy_runner/operations_generic.h"
 #include "../../../../../rl/components/running_normalizer/operations_generic.h"
 
+#ifdef EL_ENABLE_PROFILING
+#include "Examples/pendulum_v1/firmware/runner/rltools_profiling.h"
+#endif
+
 #include "config.h"
 
 RL_TOOLS_NAMESPACE_WRAPPER_START
@@ -93,6 +97,15 @@ namespace rl_tools{
         constexpr TI CADENCE = CADENCE_PRE > 0 ? CADENCE_PRE : 1;
         using OBS_SPEC = decltype(ts.on_policy_runner_dataset.observations);
         constexpr TI N_AGENTS = T_CONFIG::ENVIRONMENT::N_AGENTS;
+#ifdef EL_ENABLE_PROFILING
+        constexpr TI N_EPOCHS = CONFIG::PPO_SPEC::PARAMETERS::N_EPOCHS;
+        constexpr TI BATCH_SIZE = CONFIG::CORE_PARAMETERS::BATCH_SIZE;
+        auto update_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_large_phase();
+        edgelearning::pendulum_v1::rltools_profiling::begin_update(
+            (uint32_t)CONFIG::ON_POLICY_RUNNER_DATASET_TYPE::STEPS_TOTAL,
+            (uint32_t)BATCH_SIZE,
+            (uint32_t)N_EPOCHS);
+#endif
         set_step(device, device.logger, ts.step * CONFIG::CORE_PARAMETERS::N_ENVIRONMENTS * CONFIG::CORE_PARAMETERS::ON_POLICY_RUNNER_STEPS_PER_ENV);
         bool finished = false;
 
@@ -108,7 +121,13 @@ namespace rl_tools{
             set_statistics(device, get_first_layer(ts.ppo.actor), ts.observation_normalizer.mean, ts.observation_normalizer.std);
             set_statistics(device, ts.ppo.critic.content, ts.observation_privileged_normalizer.mean, ts.observation_privileged_normalizer.std);
         }
+#ifdef EL_ENABLE_PROFILING
+        auto collect_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
         collect(device, ts.on_policy_runner_dataset, ts.on_policy_runner, ts.ppo.actor, ts.actor_eval_buffers, ts.rng);
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::end_collect(collect_start_cycles);
+#endif
         if(T_CONFIG::CORE_PARAMETERS::NORMALIZE_OBSERVATIONS && T_CONFIG::CORE_PARAMETERS::NORMALIZE_OBSERVATIONS_CONTINUOUSLY){
             copy(device, device, ts.on_policy_runner_dataset.observations, ts.observations_dense);
             update(device, ts.observation_normalizer, per_agent_observations);
@@ -126,9 +145,24 @@ namespace rl_tools{
         auto all_reset_tensor_reshaped = reshape_row_major(device, all_reset_tensor, tensor::Shape<TI, STEPS, FORWARD_BATCH_SIZE, 1>{});
         Mode<nn::layers::gru::ResetMode<mode::Rollout<>, nn::layers::gru::ResetModeSpecification<TI, decltype(all_reset_tensor_reshaped)>>> critic_reset_mode;
         critic_reset_mode.reset_container = all_reset_tensor_reshaped;
+#ifdef EL_ENABLE_PROFILING
+        auto critic_gae_forward_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
         evaluate(device, ts.ppo.critic, all_observations_privileged_tensor_reshaped, all_values_tensor_reshaped, ts.critic_buffers_gae, ts.rng, critic_reset_mode);
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::end_critic_gae_forward(critic_gae_forward_start_cycles);
+        auto gae_prep_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
         estimate_generalized_advantages(device, ts.on_policy_runner_dataset, typename CONFIG::PPO_TYPE::SPEC::PARAMETERS{});
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::end_gae_prep(gae_prep_start_cycles);
+        auto ppo_train_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_large_phase();
+#endif
         train(device, ts.ppo, ts.on_policy_runner_dataset, ts.actor_optimizer, ts.critic_optimizer, ts.ppo_buffers, ts.actor_buffers, ts.critic_buffers, ts.rng);
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::end_ppo_train_total(ppo_train_start_cycles);
+        edgelearning::pendulum_v1::rltools_profiling::end_update_total(update_start_cycles);
+#endif
 
         {
             // logging actor std

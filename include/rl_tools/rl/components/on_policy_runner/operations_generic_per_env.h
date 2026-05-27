@@ -3,6 +3,8 @@
 #pragma once
 #define RL_TOOLS_RL_COMPONENTS_ON_POLICY_RUNNER_OPERATIONS_GENERIC_PER_ENV_H
 
+#include "Examples/pendulum_v1/firmware/runner/rltools_profiling.h"
+
 RL_TOOLS_NAMESPACE_WRAPPER_START
 namespace rl_tools::rl::components::on_policy_runner::per_env{
     template <typename DEVICE, typename OBSERVATIONS_PRIVILEGED_SPEC, typename OBSERVATIONS_SPEC, typename SPEC, typename RNG> // todo: make this not PPO but general policy with output distribution
@@ -22,8 +24,15 @@ namespace rl_tools::rl::components::on_policy_runner::per_env{
             set(runner.truncated, 0, env_i, false);
             set(runner.episode_step, 0, env_i, 0);
             set(runner.episode_return, 0, env_i, 0);
+#ifdef EL_ENABLE_PROFILING
+            auto online_reset_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
             sample_initial_parameters(device, env, parameters, rng);
             sample_initial_state(device, env, parameters, state, rng);
+#ifdef EL_ENABLE_PROFILING
+            edgelearning::pendulum_v1::rltools_profiling::end_online_reset(online_reset_start_cycles);
+            edgelearning::pendulum_v1::rltools_profiling::increment_online_reset();
+#endif
         }
         auto observation = row(device, observations, env_i);
         observe(device, env, parameters, state, typename SPEC::ENVIRONMENT::Observation{}, observation, rng);
@@ -43,6 +52,9 @@ namespace rl_tools::rl::components::on_policy_runner::per_env{
         constexpr TI PER_AGENT_ACTION_DIM = SPEC::ENVIRONMENT::ACTION_DIM/N_AGENTS;
 
         T action_log_prob = 0;
+#ifdef EL_ENABLE_PROFILING
+        auto online_policy_sampling_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
         for(TI action_i = 0; action_i < SPEC::ENVIRONMENT::ACTION_DIM; action_i++) {
             T action_mean = get(actions_mean, env_i, action_i);
 //                    std::stringstream topic;
@@ -57,13 +69,23 @@ namespace rl_tools::rl::components::on_policy_runner::per_env{
             action_log_prob += random::normal_distribution::log_prob(device.random, action_mean, current_action_log_std, action_noisy);
             set(actions, env_i, action_i, action_noisy);
         }
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::end_online_policy(online_policy_sampling_start_cycles);
+#endif
         set(dataset.action_log_probs, pos, 0, action_log_prob);
         auto& env = get(runner.environments, 0, env_i);
         auto& state = get(runner.states, 0, env_i);
         auto& parameters = get(runner.env_parameters, 0, env_i);
         typename SPEC::ENVIRONMENT::State next_state;
         auto action = row(device, actions, env_i);
+#ifdef EL_ENABLE_PROFILING
+        auto online_env_step_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
         step(device, env, parameters, state, action, next_state, rng);
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::end_online_env_step(online_env_step_start_cycles);
+        auto online_bookkeeping_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
         bool terminated_flag = terminated(device, env, parameters, next_state, rng);
         set(dataset.terminated, pos, 0, terminated_flag);
         T reward_value = reward(device, env, parameters, state, action, next_state, rng);
@@ -76,6 +98,10 @@ namespace rl_tools::rl::components::on_policy_runner::per_env{
         set(dataset.all_reset, pos_reset, 0, truncated);
         set(runner.truncated, 0, env_i, truncated);
         state = next_state;
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::end_online_bookkeeping(online_bookkeeping_start_cycles);
+        edgelearning::pendulum_v1::rltools_profiling::increment_online_step();
+#endif
     }
 }
 RL_TOOLS_NAMESPACE_WRAPPER_END

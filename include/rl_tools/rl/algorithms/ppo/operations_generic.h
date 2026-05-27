@@ -7,6 +7,10 @@
 #include "../../../nn/loss_functions/mse/operations_generic.h"
 #include "../../../rl/components/on_policy_runner/on_policy_runner.h"
 
+#ifdef EL_ENABLE_PROFILING
+#include "Examples/pendulum_v1/firmware/runner/rltools_profiling.h"
+#endif
+
 RL_TOOLS_NAMESPACE_WRAPPER_START
 namespace rl_tools{
     template <typename DEVICE, typename SPEC>
@@ -127,6 +131,9 @@ namespace rl_tools{
             static_assert(!PPO_SPEC::PARAMETERS::STATEFUL_ACTOR_AND_CRITIC || (BATCH_SIZE == DATASET_SPEC::STEPS_PER_ENV * DATASET_SPEC::SPEC::N_ENVIRONMENTS), "Stateful actor and critic implies single batch");
             static_assert(!PPO_SPEC::PARAMETERS::STATEFUL_ACTOR_AND_CRITIC || !PPO_SPEC::PARAMETERS::SHUFFLE_EPOCH, "Stateful actor and critic implies epoch shuffling");
             if constexpr(PPO_SPEC::PARAMETERS::SHUFFLE_EPOCH){ // shuffling
+#ifdef EL_ENABLE_PROFILING
+                auto shuffle_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
                 for(TI dataset_i = 0; dataset_i < DATASET::STEPS_TOTAL; dataset_i++){
                     TI sample_index = random::uniform_int_distribution(device.random, dataset_i, DATASET::STEPS_TOTAL-1, rng);
                     {
@@ -153,13 +160,24 @@ namespace rl_tools{
                     swap(device, dataset.action_log_probs, dataset.action_log_probs, dataset_i, 0, sample_index, 0);
                     swap(device, dataset.target_values   , dataset.target_values   , dataset_i, 0, sample_index, 0);
                 }
+#ifdef EL_ENABLE_PROFILING
+                edgelearning::pendulum_v1::rltools_profiling::end_shuffle(shuffle_start_cycles);
+#endif
             }
             static_assert(N_BATCHES > 0);
             for(TI batch_i = 0; batch_i < N_BATCHES; batch_i++){
+#ifdef EL_ENABLE_PROFILING
+                auto minibatch_total_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_large_phase();
+#endif
                 T batch_policy_kl_divergence = 0; // KL( current || old ) todo: make hyperparameter that swaps the order
                 zero_gradient(device, ppo.critic);
                 zero_gradient(device, ppo.actor); // has to be reset before accumulating the action-log-std gradient
 
+#ifdef EL_ENABLE_PROFILING
+                auto batch_prep_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
+                T advantage_mean = 0;
+                T advantage_std = 0;
                 auto batch_offset = batch_i * BATCH_SIZE;
                 auto batch_observations            = view(device, dataset.observations               , matrix::ViewSpec<BATCH_SIZE, OBSERVATION_DIM           >(), batch_offset, 0);
                 auto batch_observations_privileged = view(device, dataset.all_observations_privileged, matrix::ViewSpec<BATCH_SIZE, OBSERVATION_PRIVILEGED_DIM>(), batch_offset, 0);
@@ -169,9 +187,6 @@ namespace rl_tools{
                 auto batch_advantages              = view(device, dataset.advantages                 , matrix::ViewSpec<BATCH_SIZE, 1                         >(), batch_offset, 0);
                 auto batch_target_values           = view(device, dataset.target_values              , matrix::ViewSpec<BATCH_SIZE, 1                         >(), batch_offset, 0);
                 auto batch_reset                   = view(device, dataset.reset                      , matrix::ViewSpec<BATCH_SIZE, 1                         >(), batch_offset, 0);
-
-                T advantage_mean = 0;
-                T advantage_std = 0;
                 if(PPO_SPEC::PARAMETERS::NORMALIZE_ADVANTAGE) {
                     for (TI batch_step_i = 0; batch_step_i < BATCH_SIZE; batch_step_i++) {
                         T advantage = get(batch_advantages, batch_step_i, 0);
@@ -184,7 +199,10 @@ namespace rl_tools{
                 }
 //                add_scalar(device, device.logger, "ppo/advantage/mean", advantage_mean);
 //                add_scalar(device, device.logger, "ppo/advantage/std", advantage_std);
-
+#ifdef EL_ENABLE_PROFILING
+                edgelearning::pendulum_v1::rltools_profiling::end_batch_prep(batch_prep_start_cycles);
+                auto state_fetch_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
                 auto batch_observations_tensor = to_tensor(device, batch_observations);
                 static constexpr TI STEPS = PPO_SPEC::PARAMETERS::STATEFUL_ACTOR_AND_CRITIC ? DATASET_SPEC::STEPS_PER_ENV : 1;
                 static constexpr TI FORWARD_BATCH_SIZE = PPO_SPEC::PARAMETERS::STATEFUL_ACTOR_AND_CRITIC ? DATASET_SPEC::SPEC::N_ENVIRONMENTS : BATCH_SIZE;
@@ -208,7 +226,14 @@ namespace rl_tools{
                 // }
                 Mode<nn::layers::gru::ResetMode<mode::Rollout<>, nn::layers::gru::ResetModeSpecification<TI, decltype(batch_reset_tensor)>>> mode;
                 mode.reset_container = batch_reset_tensor;
+#ifdef EL_ENABLE_PROFILING
+                edgelearning::pendulum_v1::rltools_profiling::end_state_fetch(state_fetch_start_cycles);
+                auto actor_forward_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
                 forward(device, ppo.actor, batch_observations_tensor_reshaped, current_batch_actions_tensor_reshaped, actor_buffers, rng, mode);
+#ifdef EL_ENABLE_PROFILING
+                edgelearning::pendulum_v1::rltools_profiling::end_actor_forward(actor_forward_start_cycles);
+#endif
 //                auto abs_diff = abs_diff(device, batch_actions, dataset.actions);
 
                 for(TI batch_step_i = 0; batch_step_i < BATCH_SIZE; batch_step_i++){
@@ -306,27 +331,58 @@ namespace rl_tools{
                 }
                 auto d_action_d_log_prob_action_tensor = to_tensor(device, ppo_buffers.d_action_log_prob_d_action);
                 auto d_action_d_log_prob_action_tensor_reshaped = reshape_row_major(device, d_action_d_log_prob_action_tensor, tensor::Shape<TI, STEPS, FORWARD_BATCH_SIZE, ACTION_DIM>{});
+#ifdef EL_ENABLE_PROFILING
+                auto actor_backward_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
                 backward(device, ppo.actor, batch_observations_tensor_reshaped, d_action_d_log_prob_action_tensor_reshaped, actor_buffers, mode);
+#ifdef EL_ENABLE_PROFILING
+                edgelearning::pendulum_v1::rltools_profiling::end_actor_backward(actor_backward_start_cycles);
+#endif
 //                forward_backward_mse(device, ppo.critic, batch_observations, batch_target_values, critic_buffers);
 
+ #ifdef EL_ENABLE_PROFILING
+                auto critic_state_fetch_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+ #endif
                 auto batch_observations_privileged_tensor = to_tensor(device, batch_observations_privileged);
                 auto batch_observations_privileged_tensor_reshaped = reshape_row_major(device, batch_observations_privileged_tensor, tensor::Shape<TI, STEPS, FORWARD_BATCH_SIZE, OBSERVATION_PRIVILEGED_DIM>{});
+ #ifdef EL_ENABLE_PROFILING
+                edgelearning::pendulum_v1::rltools_profiling::end_state_fetch(critic_state_fetch_start_cycles);
+ #endif
                 {
+#ifdef EL_ENABLE_PROFILING
+                    auto critic_forward_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
                     forward(device, ppo.critic, batch_observations_privileged_tensor_reshaped, critic_buffers, rng, mode);
+#ifdef EL_ENABLE_PROFILING
+                    edgelearning::pendulum_v1::rltools_profiling::end_critic_forward(critic_forward_start_cycles);
+#endif
                     auto output_tensor = output(device, ppo.critic);
                     static_assert(sizeof(output_tensor) <= sizeof(void*));
                     auto output_matrix_view = matrix_view(device, output_tensor);
                     nn::loss_functions::mse::gradient(device, output_matrix_view, batch_target_values, ppo_buffers.d_critic_output, 0.5);
                     auto d_critic_output_tensor = to_tensor(device, ppo_buffers.d_critic_output);
                     auto d_critic_output_tensor_reshaped = reshape_row_major(device, d_critic_output_tensor, tensor::Shape<TI, STEPS, FORWARD_BATCH_SIZE, 1>{});
+#ifdef EL_ENABLE_PROFILING
+                    auto critic_backward_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
                     backward(device, ppo.critic, batch_observations_privileged_tensor_reshaped, d_critic_output_tensor_reshaped, critic_buffers, mode);
+#ifdef EL_ENABLE_PROFILING
+                    edgelearning::pendulum_v1::rltools_profiling::end_critic_backward(critic_backward_start_cycles);
+#endif
                 }
                 auto output_tensor = output(device, ppo.critic);
                 auto output_matrix_view = matrix_view(device, output_tensor);
                 T critic_loss = nn::loss_functions::mse::evaluate(device, output_matrix_view, batch_target_values);
                 add_scalar(device, device.logger, "ppo/critic_loss", critic_loss);
+#ifdef EL_ENABLE_PROFILING
+                auto optimizer_step_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_large_phase();
+#endif
                 step(device, actor_optimizer, ppo.actor);
                 step(device, critic_optimizer, ppo.critic);
+#ifdef EL_ENABLE_PROFILING
+                edgelearning::pendulum_v1::rltools_profiling::end_optimizer_step(optimizer_step_start_cycles);
+                edgelearning::pendulum_v1::rltools_profiling::end_minibatch_total(minibatch_total_start_cycles);
+#endif
             }
         }
         if(PPO_SPEC::PARAMETERS::ADAPTIVE_LEARNING_RATE) {

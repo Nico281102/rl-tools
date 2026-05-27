@@ -3,6 +3,7 @@
 #pragma once
 #define RL_TOOLS_RL_COMPONENTS_ON_POLICY_RUNNER_OPERATIONS_GENERIC_H
 
+#include "Examples/pendulum_v1/firmware/runner/rltools_profiling.h"
 #include "on_policy_runner.h"
 #include "operations_generic_per_env.h"
 
@@ -66,7 +67,7 @@ namespace rl_tools{
         free(device, runner.truncated);
     }
     template <typename DEVICE, typename SPEC, typename ENV_SPEC, typename PARAM_SPEC, typename ACTOR, typename RNG>
-    RL_TOOLS_FUNCTION_PLACEMENT void init(DEVICE& device, rl::components::OnPolicyRunner<SPEC>& runner, Tensor<ENV_SPEC> environments, Tensor<PARAM_SPEC> parameters, ACTOR& actor, RNG& rng){
+    RL_TOOLS_FUNCTION_PLACEMENT void init(DEVICE& device, rl::components::OnPolicyRunner<SPEC>& runner, const Tensor<ENV_SPEC>& environments, const Tensor<PARAM_SPEC>& parameters, ACTOR& actor, RNG& rng){
         using TI = typename SPEC::TI;
         set_all(device, runner.episode_step, 0);
         set_all(device, runner.episode_return, 0);
@@ -128,7 +129,13 @@ namespace rl_tools{
             auto observations_tensor = to_tensor(device, observations);
             auto actions_mean_tensor = to_tensor(device, actions_mean);
             Mode<mode::Rollout<>> mode;
+#ifdef EL_ENABLE_PROFILING
+            auto online_policy_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+#endif
             evaluate_step(device, actor, observations_tensor, runner.policy_state, actions_mean_tensor, policy_eval_buffers, rng, mode);
+#ifdef EL_ENABLE_PROFILING
+            edgelearning::pendulum_v1::rltools_profiling::end_online_policy(online_policy_start_cycles);
+#endif
             auto& last_layer = get_last_layer(actor);
             auto log_std = matrix_view(device, last_layer.log_std.parameters);
             rl::components::on_policy_runner::epilogue(device, dataset, runner, actions_mean, actions, log_std, rng, step_i);
