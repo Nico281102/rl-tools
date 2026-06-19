@@ -53,7 +53,8 @@ namespace rl_tools::rl::components::on_policy_runner::per_env{
 
         T action_log_prob = 0;
 #ifdef EL_ENABLE_PROFILING
-        auto online_policy_sampling_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+        auto online_policy_sampling_phase =
+            edgelearning::pendulum_v1::rltools_profiling::begin_online_policy_excluding_local_rollout();
 #endif
         for(TI action_i = 0; action_i < SPEC::ENVIRONMENT::ACTION_DIM; action_i++) {
             T action_mean = get(actions_mean, env_i, action_i);
@@ -70,7 +71,7 @@ namespace rl_tools::rl::components::on_policy_runner::per_env{
             set(actions, env_i, action_i, action_noisy);
         }
 #ifdef EL_ENABLE_PROFILING
-        edgelearning::pendulum_v1::rltools_profiling::end_online_policy(online_policy_sampling_start_cycles);
+        edgelearning::pendulum_v1::rltools_profiling::end_online_policy(online_policy_sampling_phase);
 #endif
         set(dataset.action_log_probs, pos, 0, action_log_prob);
         auto& env = get(runner.environments, 0, env_i);

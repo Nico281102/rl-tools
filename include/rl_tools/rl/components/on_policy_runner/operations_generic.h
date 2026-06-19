@@ -110,6 +110,9 @@ namespace rl_tools{
         using SPEC = typename DATASET_SPEC::SPEC;
         using T = typename SPEC::TYPE_POLICY::DEFAULT;
         using TI = typename SPEC::TI;
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::resume_local_rollout_management_segment();
+#endif
         if constexpr(SPEC::TRUNCATE_ON_EACH_ITERATION){
             set_all(device, runner.truncated, true);
         }
@@ -130,11 +133,12 @@ namespace rl_tools{
             auto actions_mean_tensor = to_tensor(device, actions_mean);
             Mode<mode::Rollout<>> mode;
 #ifdef EL_ENABLE_PROFILING
-            auto online_policy_start_cycles = edgelearning::pendulum_v1::rltools_profiling::begin_phase();
+            auto online_policy_phase =
+                edgelearning::pendulum_v1::rltools_profiling::begin_online_policy_excluding_local_rollout();
 #endif
             evaluate_step(device, actor, observations_tensor, runner.policy_state, actions_mean_tensor, policy_eval_buffers, rng, mode);
 #ifdef EL_ENABLE_PROFILING
-            edgelearning::pendulum_v1::rltools_profiling::end_online_policy(online_policy_start_cycles);
+            edgelearning::pendulum_v1::rltools_profiling::end_online_policy(online_policy_phase);
 #endif
             auto& last_layer = get_last_layer(actor);
             auto log_std = matrix_view(device, last_layer.log_std.parameters);
@@ -150,6 +154,9 @@ namespace rl_tools{
             observe(device, env, parameters, state, typename DATASET_SPEC::SPEC::ENVIRONMENT::ObservationPrivileged{}, observation, rng);
         }
         runner.step += SPEC::N_ENVIRONMENTS * DATASET_SPEC::STEPS_PER_ENV;
+#ifdef EL_ENABLE_PROFILING
+        edgelearning::pendulum_v1::rltools_profiling::pause_local_rollout_management_segment();
+#endif
     }
     template <typename DEVICE, typename SPEC_1, typename SPEC_2>
     RL_TOOLS_FUNCTION_PLACEMENT typename SPEC_1::SPEC::TYPE_POLICY::DEFAULT abs_diff(DEVICE& device, rl::components::on_policy_runner::Dataset<SPEC_1>& d1, rl::components::on_policy_runner::Dataset<SPEC_2>& d2){
